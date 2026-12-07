@@ -36,9 +36,10 @@ import { computed, ref, watch } from 'vue';
 import { useCan } from '@apex/autentica';
 import axios from 'axios';
 import { router, usePage } from '@inertiajs/vue3';
-/* Precognition's useForm, not Inertia's. It returns Inertia's form patched with
-   `validate()`, and ApexForm picks the driver up by capability rather than by a prop. */
-import { useForm } from 'laravel-precognition-vue-inertia';
+/* Inertia's own useForm: with a method and URL it is a Precognition form (built in since
+   @inertiajs/vue3 2.3; laravel-precognition-vue-inertia is deprecated). ApexForm picks the driver
+   up by capability (`validate()`), not by a prop. */
+import { useForm } from '@inertiajs/vue3';
 import { useApexAlert } from '@exorgroup/apex-ui';
 import { useRecordActions } from '../composables/useRecordActions';
 
