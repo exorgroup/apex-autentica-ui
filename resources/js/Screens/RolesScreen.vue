@@ -61,6 +61,11 @@ const props = defineProps({
        `autentica.permissions.custom.actions` — and each group's: `{ groupId: { resource: [action] } }`. */
     custom_actions: { type: Object, default: () => ({}) },
     customs: { type: Object, default: () => ({}) },
+    /* The group dialog's head, for a host whose record dialogs carry a caption, an icon tile and
+       their own title wording (apex-landlord: `{ eyebrow: 'Group', icon: 'group', titles: { create:
+       'Add Group', rename: 'Rename Group' } }`). Empty by default: TBX's rule is no caption above
+       the title, and the titles stay 'Add group' / 'Rename group'. */
+    dialog_head: { type: Object, default: () => ({}) },
 });
 
 const { can } = useCan();
@@ -532,8 +537,10 @@ const dialogFields = computed(() => {
 });
 
 const dialogSchema = computed(() => ({
-    /* No "NEW GROUP" label above the title — the host's rule. */
-    title: renaming.value ? 'Rename group' : 'Add group',
+    /* No "NEW GROUP" label above the title by default — TBX's rule; a host may set `dialog_head`. */
+    eyebrow: props.dialog_head.eyebrow,
+    icon: props.dialog_head.icon,
+    title: renaming.value ? (props.dialog_head.titles?.rename ?? 'Rename group') : (props.dialog_head.titles?.create ?? 'Add group'),
     /* `long`, not `sidebar`: one section has no side nav to show, and a sidebar modal is a
        fixed 660px — Rename drew two fields over a screen of empty panel. */
     layout: 'long',
