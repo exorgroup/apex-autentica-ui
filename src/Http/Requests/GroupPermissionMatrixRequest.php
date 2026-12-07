@@ -36,6 +36,11 @@ class GroupPermissionMatrixRequest extends FormRequest
         return [
             'permissions' => ['present', 'array'],
             'permissions.*' => ['nullable', 'string', 'regex:/^[crudph]*$/'],
+            /* Custom actions per resource, e.g. `['tenants' => ['suspend']]`: only those the resource
+               offers (`autentica.permissions.custom.actions`), checked in after(). */
+            'customs' => ['sometimes', 'array'],
+            'customs.*' => ['array'],
+            'customs.*.*' => ['string'],
         ];
     }
 
@@ -56,6 +61,15 @@ class GroupPermissionMatrixRequest extends FormRequest
     {
         return [
             function (Validator $validator) {
+                $offered = (array) config('autentica.permissions.custom.actions', []);
+                foreach ((array) $this->input('customs', []) as $identifier => $actions) {
+                    foreach ((array) $actions as $action) {
+                        if (! isset($offered[$identifier][$action])) {
+                            $validator->errors()->add("customs.{$identifier}", "'{$action}' is not an action '{$identifier}' offers.");
+                        }
+                    }
+                }
+
                 $submitted = array_keys((array) $this->input('permissions', []));
 
                 if ($submitted === []) {

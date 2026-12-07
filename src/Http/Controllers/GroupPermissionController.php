@@ -88,6 +88,11 @@ class GroupPermissionController extends Controller
             'tree' => $tree,
             'matrix' => $this->groups->matrixFor($groups),
             'actions' => array_values(PermissionMap::ACTIONS),
+            /* Custom actions beyond the six: which each resource offers (`autentica.permissions.
+               custom.actions`, contributed by the packages that define them) and which each group
+               holds. Without them the screen could neither show nor keep them. */
+            'custom_actions' => (array) config('autentica.permissions.custom.actions', []),
+            'customs' => $this->groups->customsFor($groups),
             /* Accounts that can sign in and are in no group — which means they can do
                nothing. The design's third KPI; worth a number because nothing else on any
                screen shows it. Through `Autentica::users()`, the host's user model. */
@@ -160,7 +165,8 @@ class GroupPermissionController extends Controller
     public function update(GroupPermissionMatrixRequest $request, Group $group)
     {
         try {
-            $this->groups->setMatrix($group, $request->validated('permissions'));
+            // `customs` only for the resources the screen offers them on; the rest keep their own.
+            $this->groups->setMatrix($group, $request->validated('permissions'), $request->validated('customs'));
         } catch (GroupAdministrationException $e) {
             return back()->with('error', $e->getMessage());
         }

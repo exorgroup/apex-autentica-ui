@@ -56,6 +56,10 @@ const props = defineProps({
     users_without_group: { type: Number, default: 0 },
     /* AS/006 — a line per group NAME, from the host's `autentica-ui.group_notes`. */
     group_notes: { type: Object, default: () => ({}) },
+    /* Custom actions beyond the six — `{ resource: { action: label } }`, from the host's
+       `autentica.permissions.custom.actions` — and each group's: `{ groupId: { resource: [action] } }`. */
+    custom_actions: { type: Object, default: () => ({}) },
+    customs: { type: Object, default: () => ({}) },
 });
 
 const { can } = useCan();
@@ -96,7 +100,25 @@ function buildDraft(groupId) {
 
 const draft = ref(buildDraft(selectedId.value));
 
-watch(() => props.matrix, () => { draft.value = buildDraft(selectedId.value); });
+/* The custom actions' working copy: a Set per resource that OFFERS any. Saved alongside the
+   letters; a resource that offers none is never sent, so the server keeps whatever it holds. */
+function buildCustomDraft(groupId) {
+    const current = props.customs[groupId] ?? {};
+
+    return Object.fromEntries(Object.keys(props.custom_actions)
+        .map((identifier) => [identifier, new Set(current[identifier] ?? [])]));
+}
+
+const customDraft = ref(buildCustomDraft(selectedId.value));
+
+const customsOf = (identifier) => Object.entries(props.custom_actions[identifier] ?? {});
+const hasCustom = (identifier, action) => customDraft.value[identifier]?.has(action) ?? false;
+const customCount = (identifier) => customDraft.value[identifier]?.size ?? 0;
+
+watch(() => [props.matrix, props.customs], () => {
+    draft.value = buildDraft(selectedId.value);
+    customDraft.value = buildCustomDraft(selectedId.value);
+});
 
 /** Whether this screen may write the matrix at all — permission AND the group's own rule. */
 const editable = computed(() => can(RESOURCE, 'update') && ! selected.value?.locked);
@@ -121,9 +143,32 @@ function setAction(set, letter, on) {
 }
 
 function commit() {
+    /* The Read rule covers the custom actions too: no Read, none of them. */
+    Object.entries(customDraft.value).forEach(([identifier, set]) => {
+        if (! draft.value[identifier]?.has(READ)) set.clear();
+    });
     // Reassign so the computeds re-evaluate — a Set mutation is not reactive.
     draft.value = { ...draft.value };
+    customDraft.value = { ...customDraft.value };
 }
+
+/** A custom action; like any action, it implies Read. */
+function toggleCustom(identifier, action) {
+    if (! editable.value) return;
+    const set = customDraft.value[identifier];
+    if (set.has(action)) {
+        set.delete(action);
+    } else {
+        set.add(action);
+        draft.value[identifier]?.add(READ);
+    }
+    commit();
+}
+
+/** Every action on a resource, standard and custom. */
+const rowFull = (identifier) => rowCount(identifier) === props.actions.length
+    && customCount(identifier) === customsOf(identifier).length;
+const rowEmpty = (identifier) => rowCount(identifier) === 0 && customCount(identifier) === 0;
 
 function toggle(identifier, letter) {
     if (! editable.value) return;
@@ -139,9 +184,13 @@ function rowCount(identifier) {
 function toggleRow(identifier) {
     if (! editable.value) return;
     const set = draft.value[identifier];
-    const full = rowCount(identifier) === props.actions.length;
+    const full = rowFull(identifier);
     set.clear();
-    if (! full) props.actions.forEach((a) => set.add(a));
+    customDraft.value[identifier]?.clear();
+    if (! full) {
+        props.actions.forEach((a) => set.add(a));
+        customsOf(identifier).forEach(([action]) => customDraft.value[identifier].add(action));
+    }
     commit();
 }
 
@@ -158,7 +207,11 @@ function toggleModuleColumn(module, letter) {
 }
 
 const grantedCount = computed(() => Object.values(draft.value).filter((set) => set.size > 0).length);
-const permissionCount = computed(() => Object.values(draft.value).reduce((n, set) => n + set.size, 0));
+const permissionCount = computed(() => Object.values(draft.value).reduce((n, set) => n + set.size, 0)
+    + Object.values(customDraft.value).reduce((n, set) => n + set.size, 0));
+
+/** The custom actions the server holds for one resource, sorted. */
+const storedCustoms = (identifier) => [...((props.customs[selectedId.value] ?? {})[identifier] ?? [])].sort();
 
 /** What the server holds for one resource, for the changed-row dot and the count. */
 function stored(identifier) {
@@ -166,7 +219,8 @@ function stored(identifier) {
 }
 
 function isChanged(identifier) {
-    return stored(identifier) !== [...(draft.value[identifier] ?? [])].sort().join('');
+    return stored(identifier) !== [...(draft.value[identifier] ?? [])].sort().join('')
+        || (identifier in customDraft.value && storedCustoms(identifier).join() !== [...customDraft.value[identifier]].sort().join());
 }
 
 /** Individual boxes that differ from what is stored — the save bar's count. */
@@ -175,18 +229,24 @@ const changeCount = computed(() => Object.keys(draft.value).reduce((n, identifie
     const now = draft.value[identifier];
 
     return n + props.actions.filter((a) => was.has(a) !== now.has(a)).length;
+}, 0) + Object.entries(customDraft.value).reduce((n, [identifier, now]) => {
+    const was = new Set(storedCustoms(identifier));
+
+    return n + customsOf(identifier).filter(([action]) => was.has(action) !== now.has(action)).length;
 }, 0));
 
 const dirty = computed(() => changeCount.value > 0);
 
 function discard() {
     draft.value = buildDraft(selectedId.value);
+    customDraft.value = buildCustomDraft(selectedId.value);
 }
 
 function select(group) {
     if (group.id === selectedId.value) return;
     selectedId.value = group.id;
     draft.value = buildDraft(group.id);
+    customDraft.value = buildCustomDraft(group.id);
 }
 
 function save() {
@@ -202,7 +262,11 @@ function save() {
         progress: working('Saving…'),
         action: () => new Promise((resolve) => {
             let accepted = false;
-            router.put(route('admin.roles.update', selected.value.id), { permissions }, {
+            /* Every resource that offers customs is sent, empty or not: what is ticked is the whole answer. */
+            const customs = Object.fromEntries(Object.entries(customDraft.value)
+                .map(([identifier, set]) => [identifier, customsOf(identifier).map(([a]) => a).filter((a) => set.has(a))]));
+
+            router.put(route('admin.roles.update', selected.value.id), { permissions, customs }, {
                 preserveScroll: true,
                 onSuccess: () => { accepted = true; },
                 onFinish: () => resolve(accepted
@@ -260,12 +324,19 @@ const ACTION_RISK = {
 
 const columns = computed(() => [
     { field: 'name', header: 'Resource', expander: true },
-    ...props.actions.map((a) => ({ field: a, header: ACTION_LABELS[a] ?? a, align: 'center', width: '4.25rem' })),
-    { field: '__all', header: 'All', align: 'center', width: '3.5rem' },
+    /* 3.75rem (plus the narrower side padding below), not 4.25: the grid outgrew a host whose
+       content column is ~730px (the apex-landlord console beside its sidebar) and the All
+       column scrolled out of sight. */
+    ...props.actions.map((a) => ({ field: a, header: ACTION_LABELS[a] ?? a, align: 'center', width: '3.75rem' })),
+    { field: '__all', header: 'All', align: 'center', width: '3rem' },
 ]);
 
 /** Every resource the tree carries, flattened — the matrix's row count. */
 const resourceCount = computed(() => props.tree.reduce((n, module) => n + (module.children?.length ?? 0), 0));
+
+/** Every box there is: the six per resource, plus each resource's custom actions. */
+const possibleCount = computed(() => props.tree.reduce((n, module) => n + (module.children ?? [])
+    .reduce((m, r) => m + props.actions.length + customsOf(r.identifier).length, 0), 0));
 
 /* ── the rail and the band ──────────────────────────────────────────────── */
 /** Resources a group holds anything on, from the STORED matrix — counted against the tree,
@@ -595,7 +666,7 @@ defineExpose({ openCreate });
                         </h2>
                         <p class="panel-sub">
                             {{ grantedCount }} of {{ resourceCount }} resources ·
-                            {{ permissionCount }} of {{ resourceCount * actions.length }} permissions
+                            {{ permissionCount }} of {{ possibleCount }} permissions
                         </p>
                     </div>
                     <ApexSegmented v-model="tab" :options="tabOptions" />
@@ -604,8 +675,8 @@ defineExpose({ openCreate });
                 <!-- ═══ Permissions — AS/006 ═══ -->
                 <template v-if="tab === TAB_PERMISSIONS">
                     <ApexMessage v-if="selected.locked" severity="warn" :closable="false" class="notice">
-                        {{ selected.name }} always holds every permission, set by <code>autentica:sync</code>.
-                        Editing it here could remove your own access to this screen, with no way back in.
+                        {{ selected.name }} is protected: it always holds every permission, granted by the
+                        application itself. Editing it here could remove your own access to this screen, with no way back in.
                     </ApexMessage>
 
                     <ApexMessage v-else-if="!can(RESOURCE, 'update')" severity="info" :closable="false" class="notice">
@@ -660,6 +731,20 @@ defineExpose({ openCreate });
                                 <span class="resource-name__text">
                                     {{ node.data.name }}
                                     <span class="ident">{{ node.data.identifier }}</span>
+                                    <!-- The resource's own actions beyond the six (suspend, impersonate…), named:
+                                         they differ per resource, so a column of bare boxes would say nothing,
+                                         and under the name they cost the grid no width. -->
+                                    <span v-if="customsOf(node.data.identifier).length" class="custom-boxes">
+                                        <ApexCheckbox
+                                            v-for="[action, label] in customsOf(node.data.identifier)"
+                                            :key="action"
+                                            :model-value="hasCustom(node.data.identifier, action)"
+                                            :disabled="!editable"
+                                            :label="label"
+                                            class="custom-box"
+                                            @update:model-value="toggleCustom(node.data.identifier, action)"
+                                        />
+                                    </span>
                                 </span>
                             </span>
                         </template>
@@ -689,8 +774,8 @@ defineExpose({ openCreate });
                         <template #cell:__all="{ node }">
                             <ApexCheckbox
                                 v-if="!node.data.isModule"
-                                :model-value="rowCount(node.data.identifier) === actions.length"
-                                :indeterminate="rowCount(node.data.identifier) > 0 && rowCount(node.data.identifier) < actions.length"
+                                :model-value="rowFull(node.data.identifier)"
+                                :indeterminate="!rowFull(node.data.identifier) && !rowEmpty(node.data.identifier)"
                                 :disabled="!editable"
                                 :label="`Every action on ${node.data.name}`"
                                 class="box--module"
@@ -1025,6 +1110,25 @@ defineExpose({ openCreate });
 
 .matrix-table :deep(.apex-cb),
 .member-table :deep(.apex-cb) { justify-content: center; }
+
+/* The box columns need no 10px a side: a checkbox is centred anyway, and the 120px it saves is
+   what lets the whole grid fit a ~730px content column. */
+.matrix-table :deep(th:not(:first-child)),
+.matrix-table :deep(td:not(:first-child)) { padding-inline: 0.25rem; }
+
+/* The custom actions keep their names: they differ per resource. */
+.custom-boxes { display: flex; flex-wrap: wrap; gap: 0.25rem 0.9rem; margin-top: 0.35rem; }
+.matrix-table :deep(.custom-box.apex-cb) { justify-content: flex-start; }
+.matrix-table :deep(.custom-box .apex-cb__txt) {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip-path: none;
+    font-size: 0.8125rem;
+    font-weight: 400;
+}
 
 /* ── the save bar ──────────────────────────────────────────────────────── */
 .save-bar {
